@@ -1,0 +1,155 @@
+
+name: Build Blender 5.2.5 Windows x64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 360
+
+    steps:
+      - name: Free unused disk space
+        shell: pwsh
+        run: |
+          Write-Host "Disk before cleanup:"
+          Get-PSDrive C | Format-List
+
+          $paths = @(
+            'C:\Android',
+            'C:\Program Files\Android',
+            'C:\hostedtoolcache\windows\go',
+            'C:\hostedtoolcache\windows\Ruby',
+            'C:\hostedtoolcache\windows\Java_*'
+          )
+
+          foreach ($path in $paths) {
+            Get-Item $path -ErrorAction SilentlyContinue |
+              Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+          Write-Host "Disk after cleanup:"
+          Get-PSDrive C | Format-List
+
+      - name: Checkout Blender 5.2.5
+        uses: actions/checkout@v4
+        with:
+          repository: blender/blender
+          ref: v5.2.5
+          path: blender
+          fetch-depth: 1
+          submodules: false
+
+      - name: Install Git LFS and SVN
+        shell: pwsh
+        run: |
+          git lfs install
+
+          if (-not (Get-Command svn -ErrorAction SilentlyContinue)) {
+            choco install svn --yes --no-progress
+          }
+
+          svn --version --quiet
+
+      - name: Download Blender dependencies
+        shell: cmd
+        working-directory: blender
+        run: |
+          echo y| call make.bat 2022 update
+          if errorlevel 1 exit /b 1
+
+      - name: Apply Phase 5 NVIDIA shader patch
+        shell: pwsh
+        working-directory: blender
+        run: |
+          $file = 'source/blender/draw/intern/shaders/draw_pointcloud_lib.glsl'
+          $text = [IO.File]::ReadAllText($file)
+
+          $old = @'
+          Point object_to_world(Point pt, float4x4 object_to_world)
+          {
+            pt.P = transform_point(object_to_world, pt.P);
+            pt.radius *= length(to_scale(object_to_world)) * M_SQRT1_3;
+            return pt;
+          }
+          '@
+
+          $new = @'
+          // FIXED: NVIDIA C1317 const parameter compatibility.
+          Point object_to_world(const Point input_pt, float4x4 object_to_world)
+          {
+            Point pt = input_pt;
+            pt.P = transform_point(object_to_world, pt.P);
+            pt.radius *= length(to_scale(object_to_world)) * M_SQRT1_3;
+            return pt;
+          }
+          '@
+
+          if (-not $text.Contains($old)) {
+            throw 'Original object_to_world() was not found. Refusing unexpected patch.'
+          }
+
+          $text = $text.Replace($old, $new)
+
+          [IO.File]::WriteAllText(
+            $file,
+            $text,
+            [Text.UTF8Encoding]::new($false)
+          )
+
+          Select-String -Path $file -Pattern 'FIXED: NVIDIA|object_to_world\(const Point input_pt|Point pt = input_pt'
+
+      - name: Build Blender with MSVC 2022
+        shell: cmd
+        working-directory: blender
+        run: |
+          call make.bat 2022
+          if errorlevel 1 exit /b 1
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          $buildRoot = Join-Path $env:GITHUB_WORKSPACE 'build_windows_x64_vc17_Release'
+
+          if (-not (Test-Path $buildRoot)) {
+            throw "Build directory not found: $buildRoot"
+          }
+
+          $exe = Get-ChildItem $buildRoot -Recurse -Filter blender.exe -File |
+            Where-Object {
+              $_.FullName -match '\\bin\\Release\\blender\.exe$'
+            } |
+            Select-Object -First 1
+
+          if (-not $exe) {
+            Get-ChildItem $buildRoot -Recurse -Filter blender.exe |
+              Select-Object -ExpandProperty FullName
+
+            throw 'Installed blender.exe not found.'
+          }
+
+          $installDir = $exe.Directory.FullName
+
+          New-Item -ItemType Directory -Force `
+            (Join-Path $installDir 'portable') | Out-Null
+
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'Blender-5.2.5-Windows-x64-NVIDIA-C1317-Fix.zip'
+
+          Compress-Archive `
+            -Path (Join-Path $installDir '*') `
+            -DestinationPath $zip `
+            -CompressionLevel Optimal
+
+          Get-Item $zip | Format-List FullName,Length
+
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Blender-5.2.5-Windows-x64-NVIDIA-C1317-Fix
+          path: Blender-5.2.5-Windows-x64-NVIDIA-C1317-Fix.zip
+          if-no-files-found: error
+          retention-days: 7
