@@ -1,1 +1,118 @@
 
+
+name: Build Blender 5.2.5 Windows x64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 360
+
+    steps:
+      - name: Free disk space
+        shell: pwsh
+        run: |
+          $paths = @(
+            'C:\Android',
+            'C:\Program Files\Android',
+            'C:\hostedtoolcache\windows\go',
+            'C:\hostedtoolcache\windows\Ruby',
+            'C:\hostedtoolcache\windows\Java_*'
+          )
+          foreach ($p in $paths) {
+            Get-Item $p -ErrorAction SilentlyContinue |
+              Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          Get-PSDrive C
+
+      - name: Checkout Blender 5.2.5
+        uses: actions/checkout@v4
+        with:
+          repository: blender/blender
+          ref: v5.2.5
+          path: blender
+          fetch-depth: 1
+          submodules: false
+
+      - name: Download Windows libraries
+        shell: pwsh
+        run: |
+          git lfs install
+          git submodule update --init --depth 1 blender/lib/windows_x64
+          git -C blender/lib/windows_x64 lfs pull
+          if ($LASTEXITCODE -ne 0) {
+            throw "Library download failed"
+          }
+
+      - name: Apply Phase 5 patch
+        shell: pwsh
+        working-directory: blender
+        run: |
+          $file = "source/blender/draw/intern/shaders/draw_pointcloud_lib.glsl"
+          $text = [IO.File]::ReadAllText($file)
+
+          $old = @'
+          Point object_to_world(Point pt, float4x4 object_to_world)
+          {
+            pt.P = transform_point(object_to_world, pt.P);
+            pt.radius *= length(to_scale(object_to_world)) * M_SQRT1_3;
+            return pt;
+          }
+          '@
+
+          $new = @'
+          // FIXED: NVIDIA C1317 const parameter compatibility.
+          Point object_to_world(const Point input_pt, float4x4 object_to_world)
+          {
+            Point pt = input_pt;
+            pt.P = transform_point(object_to_world, pt.P);
+            pt.radius *= length(to_scale(object_to_world)) * M_SQRT1_3;
+            return pt;
+          }
+          '@
+
+          if (-not $text.Contains($old)) {
+            throw "Original shader function not found"
+          }
+
+          $text = $text.Replace($old, $new)
+          [IO.File]::WriteAllText(
+            $file, $text, [Text.UTF8Encoding]::new($false)
+          )
+
+      - name: Build Blender with MSVC 2022
+        shell: cmd
+        working-directory: blender
+        run: |
+          call make.bat 2022
+          if errorlevel 1 exit /b 1
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          $install = "build_windows_x64_vc17_Release\bin\Release"
+
+          if (!(Test-Path "$install\blender.exe")) {
+            Get-ChildItem build_windows_x64_vc17_Release -Recurse -Filter blender.exe
+            throw "Blender executable not found"
+          }
+
+          New-Item -ItemType Directory -Force "$install\portable" | Out-Null
+
+          Compress-Archive `
+            -Path "$install\*" `
+            -DestinationPath "Blender-5.2.5-Windows-x64.zip" `
+            -CompressionLevel Optimal
+
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Blender-5.2.5-Windows-x64
+          path: Blender-5.2.5-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 7
