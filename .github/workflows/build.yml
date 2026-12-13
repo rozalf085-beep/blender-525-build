@@ -37,6 +37,11 @@ jobs:
           Write-Host "Disk after cleanup:"
           Get-PSDrive C | Format-List
 
+      - name: Checkout patch scripts
+        uses: actions/checkout@v4
+        with:
+          path: build-scripts
+
       - name: Checkout Blender 5.2.5
         uses: actions/checkout@v4
         with:
@@ -112,7 +117,7 @@ jobs:
         shell: pwsh
         working-directory: blender
         run: |
-          $script = Join-Path $env:GITHUB_WORKSPACE 'patches/eevee-nvidia-c1317.ps1'
+          $script = Join-Path $env:GITHUB_WORKSPACE 'build-scripts/patches/eevee-nvidia-c1317.ps1'
           & $script
 
       - name: Build Blender with MSVC 2022 and Ninja (sccache)
