@@ -3,6 +3,9 @@ name: Build Blender 5.2.5 Windows x64
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - fix/eevee-nvidia-c1317
 
 permissions:
   contents: read
