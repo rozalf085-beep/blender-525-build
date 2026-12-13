@@ -1,5 +1,4 @@
 
-
 name: Build Blender 5.2.5 Windows x64
 
 on:
@@ -14,9 +13,12 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Free disk space
+      - name: Free unused disk space
         shell: pwsh
         run: |
+          Write-Host "Disk before cleanup:"
+          Get-PSDrive C | Format-List
+
           $paths = @(
             'C:\Android',
             'C:\Program Files\Android',
@@ -24,11 +26,14 @@ jobs:
             'C:\hostedtoolcache\windows\Ruby',
             'C:\hostedtoolcache\windows\Java_*'
           )
-          foreach ($p in $paths) {
-            Get-Item $p -ErrorAction SilentlyContinue |
+
+          foreach ($path in $paths) {
+            Get-Item $path -ErrorAction SilentlyContinue |
               Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
           }
-          Get-PSDrive C
+
+          Write-Host "Disk after cleanup:"
+          Get-PSDrive C | Format-List
 
       - name: Checkout Blender 5.2.5
         uses: actions/checkout@v4
@@ -39,21 +44,29 @@ jobs:
           fetch-depth: 1
           submodules: false
 
-      - name: Download Windows libraries
+      - name: Install Git LFS and SVN
         shell: pwsh
         run: |
           git lfs install
-          git submodule update --init --depth 1 blender/lib/windows_x64
-          git -C blender/lib/windows_x64 lfs pull
-          if ($LASTEXITCODE -ne 0) {
-            throw "Library download failed"
+
+          if (-not (Get-Command svn -ErrorAction SilentlyContinue)) {
+            choco install svn --yes --no-progress
           }
 
-      - name: Apply Phase 5 patch
+          svn --version --quiet
+
+      - name: Download Blender dependencies
+        shell: cmd
+        working-directory: blender
+        run: |
+          echo y| call make.bat 2022 update
+          if errorlevel 1 exit /b 1
+
+      - name: Apply Phase 5 NVIDIA shader patch
         shell: pwsh
         working-directory: blender
         run: |
-          $file = "source/blender/draw/intern/shaders/draw_pointcloud_lib.glsl"
+          $file = 'source/blender/draw/intern/shaders/draw_pointcloud_lib.glsl'
           $text = [IO.File]::ReadAllText($file)
 
           $old = @'
@@ -77,13 +90,18 @@ jobs:
           '@
 
           if (-not $text.Contains($old)) {
-            throw "Original shader function not found"
+            throw 'Original object_to_world() was not found. Refusing unexpected patch.'
           }
 
           $text = $text.Replace($old, $new)
+
           [IO.File]::WriteAllText(
-            $file, $text, [Text.UTF8Encoding]::new($false)
+            $file,
+            $text,
+            [Text.UTF8Encoding]::new($false)
           )
+
+          Select-String -Path $file -Pattern 'FIXED: NVIDIA|object_to_world\(const Point input_pt|Point pt = input_pt'
 
       - name: Build Blender with MSVC 2022
         shell: cmd
@@ -95,24 +113,43 @@ jobs:
       - name: Package portable ZIP
         shell: pwsh
         run: |
-          $install = "build_windows_x64_vc17_Release\bin\Release"
+          $buildRoot = Join-Path $env:GITHUB_WORKSPACE 'build_windows_x64_vc17_Release'
 
-          if (!(Test-Path "$install\blender.exe")) {
-            Get-ChildItem build_windows_x64_vc17_Release -Recurse -Filter blender.exe
-            throw "Blender executable not found"
+          if (-not (Test-Path $buildRoot)) {
+            throw "Build directory not found: $buildRoot"
           }
 
-          New-Item -ItemType Directory -Force "$install\portable" | Out-Null
+          $exe = Get-ChildItem $buildRoot -Recurse -Filter blender.exe -File |
+            Where-Object {
+              $_.FullName -match '\\bin\\Release\\blender\.exe$'
+            } |
+            Select-Object -First 1
+
+          if (-not $exe) {
+            Get-ChildItem $buildRoot -Recurse -Filter blender.exe |
+              Select-Object -ExpandProperty FullName
+
+            throw 'Installed blender.exe not found.'
+          }
+
+          $installDir = $exe.Directory.FullName
+
+          New-Item -ItemType Directory -Force `
+            (Join-Path $installDir 'portable') | Out-Null
+
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'Blender-5.2.5-Windows-x64-NVIDIA-C1317-Fix.zip'
 
           Compress-Archive `
-            -Path "$install\*" `
-            -DestinationPath "Blender-5.2.5-Windows-x64.zip" `
+            -Path (Join-Path $installDir '*') `
+            -DestinationPath $zip `
             -CompressionLevel Optimal
+
+          Get-Item $zip | Format-List FullName,Length
 
       - name: Upload portable ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: Blender-5.2.5-Windows-x64
-          path: Blender-5.2.5-Windows-x64.zip
+          name: Blender-5.2.5-Windows-x64-NVIDIA-C1317-Fix
+          path: Blender-5.2.5-Windows-x64-NVIDIA-C1317-Fix.zip
           if-no-files-found: error
           retention-days: 7
