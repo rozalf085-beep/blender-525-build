@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - fix/eevee-nvidia-c1317
+      - build5/opengl-only-quadro1000m
 
 permissions:
   contents: read
@@ -75,6 +76,36 @@ jobs:
           echo y| call make.bat 2022 update
           if errorlevel 1 exit /b 1
 
+      - name: Enforce OpenGL-only backend configuration
+        shell: pwsh
+        run: |
+          $configure = Join-Path $env:GITHUB_WORKSPACE 'blender/build_files/windows/configure_ninja.cmd'
+          if (-not (Test-Path -LiteralPath $configure)) {
+            throw "Blender Ninja configure script not found: $configure"
+          }
+
+          $text = [IO.File]::ReadAllText($configure)
+          $anchor = 'set BUILD_CMAKE_ARGS=%BUILD_CMAKE_ARGS% -G "Ninja" %TESTS_CMAKE_ARGS% -DCMAKE_BUILD_TYPE=%BUILD_TYPE%'
+          $count = [regex]::Matches($text, [regex]::Escape($anchor)).Count
+          if ($count -ne 1) {
+            throw "Expected exactly one Ninja CMake argument line, found $count. Refusing an unsafe edit."
+          }
+
+          $addition = 'set BUILD_CMAKE_ARGS=%BUILD_CMAKE_ARGS% -DWITH_OPENGL_BACKEND=ON -DWITH_VULKAN_BACKEND=OFF'
+          $text = $text.Replace($anchor, $anchor + [Environment]::NewLine + $addition)
+          [IO.File]::WriteAllText($configure, $text, [Text.UTF8Encoding]::new($false))
+
+          Select-String -Path $configure -Pattern 'WITH_OPENGL_BACKEND|WITH_VULKAN_BACKEND'
+
+      - name: Remove any stale CMake build cache
+        shell: pwsh
+        run: |
+          $buildRoot = Join-Path $env:GITHUB_WORKSPACE 'build_windows_x64_vc17_Release'
+          if (Test-Path -LiteralPath $buildRoot) {
+            Remove-Item -LiteralPath $buildRoot -Recurse -Force
+          }
+          Write-Host 'Build directory is clean; CMake will configure from scratch.'
+
       - name: Apply Phase 5 NVIDIA shader patch
         shell: pwsh
         working-directory: blender
@@ -129,6 +160,149 @@ jobs:
         run: |
           call make.bat 2022 ninja sccache
           if errorlevel 1 exit /b 1
+
+      - name: Verify OpenGL-only backend configuration
+        shell: pwsh
+        run: |
+          $buildRoot = Join-Path $env:GITHUB_WORKSPACE 'build_windows_x64_vc17_Release'
+          $cache = Join-Path $buildRoot 'CMakeCache.txt'
+          $ninjaFile = Join-Path $buildRoot 'build.ninja'
+
+          if (-not (Test-Path -LiteralPath $cache)) {
+            throw "CMakeCache.txt not found: $cache"
+          }
+          if (-not (Test-Path -LiteralPath $ninjaFile)) {
+            throw "build.ninja not found: $ninjaFile"
+          }
+
+          $cacheText = [IO.File]::ReadAllText($cache)
+          if ($cacheText -notmatch '(?m)^WITH_OPENGL_BACKEND:BOOL=ON
+      - name: Show compiler cache statistics
+        if: always()
+        shell: pwsh
+        run: |
+          if (Get-Command sccache -ErrorAction SilentlyContinue) {
+            sccache --show-stats
+          }
+          else {
+            Write-Warning 'sccache is not available; no cache statistics to display.'
+          }
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          $buildRoot = Join-Path $env:GITHUB_WORKSPACE 'build_windows_x64_vc17_Release'
+
+          if (-not (Test-Path $buildRoot)) {
+            throw "Build directory not found: $buildRoot"
+          }
+
+          $exe = Get-ChildItem $buildRoot -Recurse -Filter blender.exe -File |
+            Where-Object {
+              $_.FullName -match '\\bin\\(?:Release\\)?blender\.exe$'
+            } |
+            Select-Object -First 1
+
+          if (-not $exe) {
+            Get-ChildItem $buildRoot -Recurse -Filter blender.exe |
+              Select-Object -ExpandProperty FullName
+
+            throw 'blender.exe not found inside the expected bin directory.'
+          }
+
+          $installDir = $exe.Directory.FullName
+          New-Item -ItemType Directory -Force (Join-Path $installDir 'portable') | Out-Null
+
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'Blender-5.2.5-Windows-x64-OpenGL-Only-Quadro1000M.zip'
+          Compress-Archive -Path (Join-Path $installDir '*') -DestinationPath $zip -CompressionLevel Optimal
+          Get-Item $zip | Format-List FullName,Length
+
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Blender-5.2.5-Windows-x64-OpenGL-Only-Quadro1000M
+          path: Blender-5.2.5-Windows-x64-NVIDIA-C1317-Fix.zip
+          if-no-files-found: error
+          retention-days: 7
+) {
+            throw 'Verification failed: WITH_OPENGL_BACKEND is not ON.'
+          }
+          if ($cacheText -notmatch '(?m)^WITH_VULKAN_BACKEND:BOOL=OFF
+      - name: Show compiler cache statistics
+        if: always()
+        shell: pwsh
+        run: |
+          if (Get-Command sccache -ErrorAction SilentlyContinue) {
+            sccache --show-stats
+          }
+          else {
+            Write-Warning 'sccache is not available; no cache statistics to display.'
+          }
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          $buildRoot = Join-Path $env:GITHUB_WORKSPACE 'build_windows_x64_vc17_Release'
+
+          if (-not (Test-Path $buildRoot)) {
+            throw "Build directory not found: $buildRoot"
+          }
+
+          $exe = Get-ChildItem $buildRoot -Recurse -Filter blender.exe -File |
+            Where-Object {
+              $_.FullName -match '\\bin\\(?:Release\\)?blender\.exe$'
+            } |
+            Select-Object -First 1
+
+          if (-not $exe) {
+            Get-ChildItem $buildRoot -Recurse -Filter blender.exe |
+              Select-Object -ExpandProperty FullName
+
+            throw 'blender.exe not found inside the expected bin directory.'
+          }
+
+          $installDir = $exe.Directory.FullName
+          New-Item -ItemType Directory -Force (Join-Path $installDir 'portable') | Out-Null
+
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'Blender-5.2.5-Windows-x64-NVIDIA-C1317-Fix.zip'
+          Compress-Archive -Path (Join-Path $installDir '*') -DestinationPath $zip -CompressionLevel Optimal
+          Get-Item $zip | Format-List FullName,Length
+
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Blender-5.2.5-Windows-x64-NVIDIA-C1317-Fix
+          path: Blender-5.2.5-Windows-x64-NVIDIA-C1317-Fix.zip
+          if-no-files-found: error
+          retention-days: 7
+) {
+            throw 'Verification failed: WITH_VULKAN_BACKEND is not OFF.'
+          }
+
+          $vulkanBackendSource = Select-String -Path $ninjaFile -Pattern 'source[/\\]blender[/\\]gpu[/\\]vulkan[/\\]vk_backend\\.cc' -Quiet
+          if ($vulkanBackendSource) {
+            throw 'Verification failed: Vulkan GPU backend source is still present in build.ninja.'
+          }
+
+          $report = @(
+            'Blender 5.2.5 Build #5 - Graphics Backend Verification'
+            'WITH_OPENGL_BACKEND: ON'
+            'WITH_VULKAN_BACKEND: OFF'
+            'CMake cache: verified'
+            'Vulkan GPU backend source in build.ninja: not found'
+            'Runtime GPU selection: requires manual verification on target hardware'
+          )
+          $reportPath = Join-Path $env:GITHUB_WORKSPACE 'OPENGL_ONLY_VERIFICATION.txt'
+          $report | Set-Content -LiteralPath $reportPath -Encoding UTF8
+          $report | ForEach-Object { Write-Host $_ }
+
+      - name: Upload graphics backend verification report
+        uses: actions/upload-artifact@v4
+        with:
+          name: Blender-5.2.5-OpenGL-Only-Verification
+          path: OPENGL_ONLY_VERIFICATION.txt
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Show compiler cache statistics
         if: always()
