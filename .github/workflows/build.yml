@@ -6,7 +6,6 @@ on:
   push:
     branches:
       - fix/eevee-nvidia-c1317
-      - build5/opengl-only-quadro1000m
 
 permissions:
   contents: read
