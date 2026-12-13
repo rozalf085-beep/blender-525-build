@@ -152,7 +152,7 @@ jobs:
 
           $exe = Get-ChildItem $buildRoot -Recurse -Filter blender.exe -File |
             Where-Object {
-              $_.FullName -match '\\bin\\(Release\\)?blender\.exe
+              $_.FullName -match '\\bin\\(?:Release\\)?blender\.exe$'
             } |
             Select-Object -First 1
 
@@ -160,53 +160,14 @@ jobs:
             Get-ChildItem $buildRoot -Recurse -Filter blender.exe |
               Select-Object -ExpandProperty FullName
 
-            throw 'Installed blender.exe not found.'
+            throw 'blender.exe not found inside the expected bin directory.'
           }
 
           $installDir = $exe.Directory.FullName
-
-          New-Item -ItemType Directory -Force `
-            (Join-Path $installDir 'portable') | Out-Null
+          New-Item -ItemType Directory -Force (Join-Path $installDir 'portable') | Out-Null
 
           $zip = Join-Path $env:GITHUB_WORKSPACE 'Blender-5.2.5-Windows-x64-NVIDIA-C1317-Fix.zip'
-
-          Compress-Archive `
-            -Path (Join-Path $installDir '*') `
-            -DestinationPath $zip `
-            -CompressionLevel Optimal
-
-          Get-Item $zip | Format-List FullName,Length
-
-      - name: Upload portable ZIP
-        uses: actions/upload-artifact@v4
-        with:
-          name: Blender-5.2.5-Windows-x64-NVIDIA-C1317-Fix
-          path: Blender-5.2.5-Windows-x64-NVIDIA-C1317-Fix.zip
-          if-no-files-found: error
-          retention-days: 7
-
-            } |
-            Select-Object -First 1
-
-          if (-not $exe) {
-            Get-ChildItem $buildRoot -Recurse -Filter blender.exe |
-              Select-Object -ExpandProperty FullName
-
-            throw 'Installed blender.exe not found.'
-          }
-
-          $installDir = $exe.Directory.FullName
-
-          New-Item -ItemType Directory -Force `
-            (Join-Path $installDir 'portable') | Out-Null
-
-          $zip = Join-Path $env:GITHUB_WORKSPACE 'Blender-5.2.5-Windows-x64-NVIDIA-C1317-Fix.zip'
-
-          Compress-Archive `
-            -Path (Join-Path $installDir '*') `
-            -DestinationPath $zip `
-            -CompressionLevel Optimal
-
+          Compress-Archive -Path (Join-Path $installDir '*') -DestinationPath $zip -CompressionLevel Optimal
           Get-Item $zip | Format-List FullName,Length
 
       - name: Upload portable ZIP
