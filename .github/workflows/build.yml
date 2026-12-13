@@ -11,6 +11,8 @@ jobs:
   build:
     runs-on: windows-2022
     timeout-minutes: 360
+    env:
+      SCCACHE_GHA_ENABLED: "true"
 
     steps:
       - name: Free unused disk space
@@ -54,6 +56,9 @@ jobs:
           }
 
           svn --version --quiet
+
+      - name: Setup compiler cache
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Download Blender dependencies
         shell: cmd
@@ -103,12 +108,30 @@ jobs:
 
           Select-String -Path $file -Pattern 'FIXED: NVIDIA|object_to_world\(const Point input_pt|Point pt = input_pt'
 
-      - name: Build Blender with MSVC 2022
+      - name: Apply EEVEE NVIDIA C1317 workarounds
+        shell: pwsh
+        working-directory: blender
+        run: |
+          $script = Join-Path $env:GITHUB_WORKSPACE 'patches/eevee-nvidia-c1317.ps1'
+          & $script
+
+      - name: Build Blender with MSVC 2022 and Ninja (sccache)
         shell: cmd
         working-directory: blender
         run: |
-          call make.bat 2022
+          call make.bat 2022 ninja sccache
           if errorlevel 1 exit /b 1
+
+      - name: Show compiler cache statistics
+        if: always()
+        shell: pwsh
+        run: |
+          if (Get-Command sccache -ErrorAction SilentlyContinue) {
+            sccache --show-stats
+          }
+          else {
+            Write-Warning 'sccache is not available; no cache statistics to display.'
+          }
 
       - name: Package portable ZIP
         shell: pwsh
